@@ -238,3 +238,40 @@ describe("問題集", () => {
     expect(res.cases.find((c) => c.id === "cs")).toMatchObject({ ok: false, expected: "skip", got: "deliver" });
   });
 });
+
+describe("知らせを 1 体にまとめる", () => {
+  it("どの会話から拾っても、届け先の Bot から知らせ、反応もそこで見る", async () => {
+    const r = rig();
+    r.store.saveConfig({ ...r.store.config(), shadow: false, deliverTo: "robo", dailyLimit: 1 });
+    const hubMessages = [user("h1", "今日もよろしく", "2026-12-21T01:00:00Z")];
+    r.host.bots = async () => [
+      { id: "alice", name: "アリス" },
+      { id: "robo", name: "ロボ花音" },
+    ];
+    const own = r.host.history;
+    r.host.history = async (botId, q) => (botId === "robo" ? { messages: hubMessages, hasMore: false } : own(botId, q));
+    r.messages.push(user("m0", "x", "2026-12-21T01:00:00Z"));
+    r.store.saveBot("alice", { lastReviewedId: "m0", lastSweptId: "m0", lastSweepSlot: "2026-12-21 08:00" });
+    r.store.putCandidate(base({ id: "c1", summary: "見積もりが届いたか確かめる" }));
+    r.setAnswer(answers({ judge: deliverFirst }));
+    await r.engine.tick();
+
+    expect(r.delivered[0]).toMatchObject({ botId: "robo", payload: expect.stringContaining("アリス との会話から") });
+    expect(r.store.candidate("c1")).toMatchObject({ status: "delivered", deliveredTo: "robo" });
+    expect(r.calls[0]!.text).toContain("ロボ花音 との最近の会話");
+    expect(r.calls[0]!.text).toContain("今日もよろしく");
+
+    // ロボ花音との会話で返事があれば「返事あり」
+    hubMessages.push(zenmai("e1", "（指示）\n\n見積もりが届いたか確かめる\nアリス との会話から", r.at().toISOString()));
+    r.advance(10);
+    hubMessages.push(user("h2", "ありがとう", r.at().toISOString()));
+    await r.engine.tick();
+    expect(r.store.candidate("c1")?.reaction).toBe("replied");
+
+    // 上限は全部の Bot で数える：別の Bot の候補も今日はもう届けない
+    r.store.putCandidate(base({ id: "c2", botId: "bob", dedupeKey: "k2", topic: "旅行" }));
+    r.store.saveConfig({ ...r.store.config(), botIds: ["alice", "bob"] });
+    await r.engine.gate("bob");
+    expect(r.store.candidate("c2")).toMatchObject({ status: "held", decision: { reason: "今日はもう 1 件届けた" } });
+  });
+});

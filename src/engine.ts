@@ -163,7 +163,6 @@ export class Engine {
         try {
           await this.fireFollowUps(botId, c);
           if (c.botIds.includes(botId)) {
-            await this.trackReactions(botId, c);
             await this.review(botId, this.config(), false);
             const swept = await this.sweep(botId, this.config(), false);
             await this.gate(botId, this.config(), swept);
@@ -173,6 +172,10 @@ export class Engine {
           this.problems.set(botId, e instanceof Error ? e.message : String(e));
           this.d.logger.warn("zenmai tick failed", { botId, error: String(e) });
         }
+      }
+      // 反応は、届けた先の Bot の会話で見る
+      for (const target of new Set([...c.botIds, ...(c.deliverTo ? [c.deliverTo] : [])])) {
+        await this.trackReactions(target, this.config()).catch((e) => this.d.logger.warn("zenmai reactions failed", { botId: target, error: String(e) }));
       }
       await this.suggest(this.config()).catch((e) => this.d.logger.warn("zenmai suggest failed", { error: String(e) }));
     } finally {
@@ -403,6 +406,14 @@ export class Engine {
     this.d.store.putCandidate({ ...c, ...extra, status, decision: { stage, reason, at: this.now().toISOString() } });
   }
 
+  private async botNames(): Promise<Map<string, string>> {
+    try {
+      return new Map((await this.host!.bots()).map((b) => [b.id, b.name]));
+    } catch {
+      return new Map();
+    }
+  }
+
   /** 理由が変わったときだけ書く（毎分書き直さない） */
   private hold(list: Candidate[], reason: string): void {
     for (const cand of list) if (cand.status !== "held" || cand.decision?.reason !== reason) this.settle(cand, "held", "code", reason);
@@ -417,7 +428,9 @@ export class Engine {
     if (!host) return;
     const now = this.now();
     const tz = this.tz(c);
-    const recentSent = this.d.store.candidates({ botId, status: ["delivered", "shadow"], limit: 200 });
+    const hub = c.deliverTo && c.deliverTo !== botId ? c.deliverTo : undefined;
+    // 届け先を 1 つにまとめているときは、重複と 1 日の上限を全部の Bot で合わせて数える
+    const recentSent = this.d.store.candidates({ ...(c.deliverTo ? {} : { botId }), status: ["delivered", "shadow"], limit: 200 });
     const sentKeys = new Set(recentSent.filter((x) => x.deliveredAt && now.getTime() - new Date(x.deliveredAt).getTime() < DEDUPE_DAYS * 86_400_000).map((x) => x.dedupeKey));
     const active: Candidate[] = [];
     for (const cand of this.d.store.candidates({ botId, status: ["pending", "held"] })) {
@@ -428,7 +441,7 @@ export class Engine {
       else active.push(cand);
     }
     const due = active.filter((x) => (atSweep || x.urgency !== "whenever") && (!x.notBefore || new Date(x.notBefore) <= now));
-    if (!due.length || this.running.has(botId) || !c.modelId) return;
+    if (!due.length || this.running.has(botId) || (hub && this.running.has(hub)) || !c.modelId) return;
     if (inQuietHours(now, tz, c.quietStart, c.quietEnd)) {
       this.hold(due, "静かな時間");
       return;
@@ -443,12 +456,14 @@ export class Engine {
     if (!ready.length) return;
 
     const recent = (await host.history(botId, { limit: JUDGE_MESSAGES })).messages;
-    const prompt = judgePrompt({ recent, candidates: ready, now, tz, preferences: c.preferences, examples: examples(this.d.store.candidates({ botId, limit: 100 })) });
+    const names = hub ? await this.botNames() : undefined;
+    const elsewhere = hub ? { name: names!.get(hub) ?? hub, messages: (await host.history(hub, { limit: JUDGE_MESSAGES / 2 })).messages } : undefined;
+    const prompt = judgePrompt({ recent, ...(elsewhere ? { elsewhere } : {}), candidates: ready, now, tz, preferences: c.preferences, examples: examples(this.d.store.candidates({ botId, limit: 100 })) });
     const answer = (await host.generate({ modelId: c.modelId, system: prompt.system, text: prompt.text, maxTokens: 1500 })).text;
     const judgedWith = { system: prompt.system, text: prompt.text };
     let verdicts: ReturnType<typeof readJudgement>;
     try {
-      verdicts = readJudgement(answer, { candidates: ready, recent });
+      verdicts = readJudgement(answer, { candidates: ready, recent: [...recent, ...(elsewhere?.messages ?? [])] });
     } catch (e) {
       for (const cand of ready) {
         const attempts = cand.attempts + 1;
@@ -473,25 +488,28 @@ export class Engine {
       return;
     }
     const tz = this.tz(c);
+    const target = c.deliverTo || cand.botId;
+    const from = target !== cand.botId ? (await this.botNames()).get(cand.botId) ?? cand.botId : undefined;
     const r = await this.host!.deliver({
-      botId: cand.botId,
+      botId: target,
       sourceName: SOURCE_NAME,
       instruction: cand.kind === "offer" ? OFFER_INSTRUCTION : cand.kind === "change" ? CHANGE_INSTRUCTION : DELIVER_INSTRUCTION,
-      payload: [cand.summary, ...(cand.basis ? [`きっかけ：${cand.basis.at ? `${formatLocal(cand.basis.at, tz)} ` : ""}「${cand.basis.quote}」`] : [])].join("\n"),
+      payload: [cand.summary, ...(from ? [`${from} との会話から`] : []), ...(cand.basis ? [`きっかけ：${cand.basis.at ? `${formatLocal(cand.basis.at, tz)} ` : ""}「${cand.basis.quote}」`] : [])].join("\n"),
       dedupeKey: `zenmai:${cand.id}`,
     });
-    if (r.accepted) this.settle(cand, "delivered", "model", reason, { deliveredAt: now, ...(r.inboxId ? { inboxId: r.inboxId } : {}) });
+    if (r.accepted) this.settle(cand, "delivered", "model", reason, { deliveredAt: now, ...(r.inboxId ? { inboxId: r.inboxId } : {}), ...(from ? { deliveredTo: target } : {}) });
     else if (r.reason === "duplicate") this.settle(cand, "merged", "code", "karakuri が同じ知らせとして断った");
     else this.settle(cand, "held", "code", "karakuri の回数の上限", { laterAt: now });
   }
 
   // ── 反応から学ぶ ───────────────────────────────────
 
+  /** botId に届けた知らせへの反応を、その Bot の会話から決める */
   private async trackReactions(botId: string, c: Config): Promise<void> {
     const now = this.now();
     const waiting = this.d.store
-      .candidates({ botId, status: ["delivered"], limit: 50 })
-      .filter((x) => !x.reaction && x.deliveredAt && now.getTime() - new Date(x.deliveredAt).getTime() < REACTION_DAYS * 86_400_000);
+      .candidates({ status: ["delivered"], limit: 100 })
+      .filter((x) => (x.deliveredTo ?? x.botId) === botId && !x.reaction && x.deliveredAt && now.getTime() - new Date(x.deliveredAt).getTime() < REACTION_DAYS * 86_400_000);
     if (!waiting.length) return;
     const messages = (await this.host!.history(botId, { limit: REACTION_MESSAGES })).messages;
     let cfg = c;
@@ -499,7 +517,7 @@ export class Engine {
       const reaction = reactionOf(cand, messages, now);
       if (!reaction) continue;
       this.d.store.putCandidate({ ...cand, reaction, reactionAt: now.toISOString() });
-      if (reaction === "ignored" && ignoredInARow(this.d.store.candidates({ botId, limit: 200 }), cand.topic) && !mutedBy(cfg, cand.topic, now)) {
+      if (reaction === "ignored" && ignoredInARow(this.d.store.candidates({ limit: 200 }), cand.topic) && !mutedBy(cfg, cand.topic, now)) {
         cfg = mute(cfg, { topic: cand.topic, reason: `${IGNORED_IN_A_ROW} 回続けて反応がなかった`, at: now.toISOString(), until: new Date(now.getTime() + AUTO_MUTE_DAYS * 86_400_000).toISOString() }, now);
         this.d.store.saveConfig(cfg);
       }
@@ -567,7 +585,7 @@ export class Engine {
   async tap(id: string): Promise<boolean> {
     const cand = this.d.store.candidate(id);
     if (!cand || cand.kind !== "offer" || cand.status !== "delivered" || cand.reaction === "tapped" || !this.host) return false;
-    const r = await this.host.deliver({ botId: cand.botId, sourceName: SOURCE_NAME, instruction: TAPPED_INSTRUCTION, payload: cand.summary, dedupeKey: `zenmai:tap:${cand.id}` });
+    const r = await this.host.deliver({ botId: cand.deliveredTo ?? cand.botId, sourceName: SOURCE_NAME, instruction: TAPPED_INSTRUCTION, payload: cand.summary, dedupeKey: `zenmai:tap:${cand.id}` });
     if (r.accepted) this.d.store.putCandidate({ ...cand, reaction: "tapped", reactionAt: this.now().toISOString() });
     return r.accepted;
   }

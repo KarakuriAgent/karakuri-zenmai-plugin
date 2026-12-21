@@ -24,6 +24,8 @@ export interface Config {
   idleMinutes: number;
   /** 見回りの時刻（地方時 hh:mm）。急がない知らせは、ここでまとめて判断する */
   sweepTimes: string[];
+  /** 知らせを届ける Bot。空なら、候補の元になった会話の Bot に届ける */
+  deliverTo?: string;
   /** 空ならサーバーのタイムゾーン */
   timezone?: string;
   /** 感情・健康・人間関係・お金の話も拾う */
@@ -106,6 +108,8 @@ export interface Candidate {
   judgedWith?: { system: string; text: string };
   createdAt: string;
   deliveredAt?: string;
+  /** 届けた Bot（元の会話の Bot と違うとき） */
+  deliveredTo?: string;
   inboxId?: string;
   reaction?: Reaction;
   reactionAt?: string;

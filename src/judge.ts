@@ -14,7 +14,16 @@ export interface Judgement {
   reason: string;
 }
 
-export function judgePrompt(o: { recent: PluginMessage[]; candidates: Candidate[]; now: Date; tz: string; preferences?: string[]; examples?: string[] }): { system: string; text: string } {
+export function judgePrompt(o: {
+  recent: PluginMessage[];
+  /** 届け先の Bot との最近の会話（元の会話の Bot と違うとき） */
+  elsewhere?: { name: string; messages: PluginMessage[] };
+  candidates: Candidate[];
+  now: Date;
+  tz: string;
+  preferences?: string[];
+  examples?: string[];
+}): { system: string; text: string } {
   const system = [
     "あなたは、Bot がユーザーに自分から話しかけるかを決める係です。ユーザーに頼まれていない知らせなので、うるさいと嫌われます。迷ったら届けません。",
     "",
@@ -44,6 +53,7 @@ export function judgePrompt(o: { recent: PluginMessage[]; candidates: Candidate[
       "",
       "最近の会話：",
       o.recent.length ? renderMessages(o.recent, o.tz) : "（なし）",
+      ...(o.elsewhere ? ["", `知らせを伝える ${o.elsewhere.name} との最近の会話（ここで既に伝えていれば黙る）：`, o.elsewhere.messages.length ? renderMessages(o.elsewhere.messages, o.tz, o.recent.length + 1) : "（なし）"] : []),
       "",
       "候補：",
       list,

@@ -283,6 +283,13 @@ export function settingsPage(engine: () => Engine | undefined): PluginPageHandle
         hint: "手元のモデルなら外に出ませんが、Bot の返信と取り合います。クラウドのモデルは料金がかかります",
       },
       ...bots.map((b): UiField => ({ name: `bot:${b.id}`, label: `見守る：${b.name}`, type: "boolean" })),
+      {
+        name: "deliverTo",
+        label: "知らせを届ける Bot",
+        type: "select",
+        options: [{ value: "", label: "（元の会話の Bot）" }, ...bots.map((b) => ({ value: b.id, label: b.name }))],
+        hint: "1 体にまとめると、どの会話から拾った知らせも、その Bot から届きます。1 日の上限は全部で数えます。頼まれた付箋は、頼まれた Bot が届けます",
+      },
       { name: "shadow", label: "影の運用（判断を記録するだけで、頼まれていない知らせは届けない）", type: "boolean" },
       { name: "dailyLimit", label: "頼まれていない知らせの 1 日の上限", type: "number" },
       { name: "quietStart", label: "静かな時間の始まり（hh:mm）", type: "text" },
@@ -302,6 +309,7 @@ export function settingsPage(engine: () => Engine | undefined): PluginPageHandle
       idleMinutes: c.idleMinutes,
       sweepTimes: c.sweepTimes,
       timezone: c.timezone ?? "",
+      deliverTo: c.deliverTo ?? "",
       sensitive: c.sensitive,
       preferences: c.preferences,
       ...Object.fromEntries(bots.map((b) => [`bot:${b.id}`, c.botIds.includes(b.id)])),
@@ -309,7 +317,7 @@ export function settingsPage(engine: () => Engine | undefined): PluginPageHandle
     return {
       title: "ぜんまい",
       blocks: [
-        muted("見守る Bot は、karakuri の設定の「プラグイン」で、ぜんまいの「使ってよい Bot」にも選んでください（会話を読むため）。"),
+        muted("見守る Bot と知らせを届ける Bot は、karakuri の設定の「プラグイン」で、ぜんまいの「使ってよい Bot」にも選んでください（会話を読むため）。"),
         { type: "form", id: "config", fields, values, submit: { label: "保存", action: "save" } },
       ],
     };
@@ -361,6 +369,9 @@ export function settingsPage(engine: () => Engine | undefined): PluginPageHandle
       else delete next.modelId;
       if (timezone) next.timezone = timezone;
       else delete next.timezone;
+      const deliverTo = text("deliverTo");
+      if (deliverTo) next.deliverTo = deliverTo;
+      else delete next.deliverTo;
       e.store.saveConfig(next);
       return { ...(await render()), toast: { text: "保存しました", kind: "success" } };
     },
