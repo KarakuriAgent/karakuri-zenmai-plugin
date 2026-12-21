@@ -1,0 +1,13 @@
+{
+  "id": "zenmai",
+  "name": "ぜんまい",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "静かになった会話を振り返って後で要ることを拾い、知らせる価値があるときだけ Bot から話しかけます。普段は黙っています",
+  "entry": "./src/index.ts",
+  "capabilities": ["tools", "storage", "events:read", "bots:read", "bots:event", "models", "ui"],
+  "ui": {
+    "pages": [{ "id": "zenmai", "label": "ぜんまい", "icon": "cog", "kind": "parts", "placement": "sidebar" }],
+    "settingsTab": { "label": "ぜんまい", "kind": "parts" }
+  }
+}
