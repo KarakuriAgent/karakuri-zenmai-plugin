@@ -275,3 +275,19 @@ describe("知らせを 1 体にまとめる", () => {
     expect(r.store.candidate("c2")).toMatchObject({ status: "held", decision: { reason: "今日はもう 1 件届けた" } });
   });
 });
+
+describe("設定の画面", () => {
+  it("欄の名前が karakuri の決まり（英数字と . _ -）に収まり、見守る Bot を選んで保存できる", async () => {
+    const { settingsPage } = await import("../src/pages.js");
+    const r = rig();
+    const page = settingsPage(() => r.engine);
+    const shown = await page.render();
+    const form = shown.blocks.find((b) => b.type === "form");
+    if (form?.type !== "form") throw new Error("フォームがない");
+    for (const f of form.fields) expect(f.name).toMatch(/^[A-Za-z0-9._-]+$/);
+    const watch = form.fields.find((f) => f.label === "見守る：アリス");
+    expect(watch).toBeDefined();
+    await page.action!({ action: "save", values: { ...form.values, [watch!.name]: true } } as never);
+    expect(r.engine.config().botIds).toEqual(["alice"]);
+  });
+});

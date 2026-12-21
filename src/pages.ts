@@ -267,6 +267,10 @@ export function mainPage(engine: () => Engine | undefined): PluginPageHandler {
   };
 }
 
+// 欄の名前に使えるのは英数字と . _ - だけなので、Bot の ID は16進にして入れる
+const WATCH = "watch.";
+const watchField = (botId: string) => WATCH + Buffer.from(botId, "utf8").toString("hex");
+
 export function settingsPage(engine: () => Engine | undefined): PluginPageHandler {
   const render = async (): Promise<UiPage> => {
     const e = engine();
@@ -282,7 +286,7 @@ export function settingsPage(engine: () => Engine | undefined): PluginPageHandle
         options: [{ value: "", label: "（使わない）" }, ...models.map((m) => ({ value: m.id, label: m.name }))],
         hint: "手元のモデルなら外に出ませんが、Bot の返信と取り合います。クラウドのモデルは料金がかかります",
       },
-      ...bots.map((b): UiField => ({ name: `bot:${b.id}`, label: `見守る：${b.name}`, type: "boolean" })),
+      ...bots.map((b): UiField => ({ name: watchField(b.id), label: `見守る：${b.name}`, type: "boolean" })),
       {
         name: "deliverTo",
         label: "知らせを届ける Bot",
@@ -312,7 +316,7 @@ export function settingsPage(engine: () => Engine | undefined): PluginPageHandle
       deliverTo: c.deliverTo ?? "",
       sensitive: c.sensitive,
       preferences: c.preferences,
-      ...Object.fromEntries(bots.map((b) => [`bot:${b.id}`, c.botIds.includes(b.id)])),
+      ...Object.fromEntries(bots.map((b) => [watchField(b.id), c.botIds.includes(b.id)])),
     };
     return {
       title: "ぜんまい",
@@ -352,8 +356,8 @@ export function settingsPage(engine: () => Engine | undefined): PluginPageHandle
       const next: Config = {
         ...cur,
         botIds: Object.entries(v)
-          .filter(([k, on]) => k.startsWith("bot:") && on === true)
-          .map(([k]) => k.slice(4)),
+          .filter(([k, on]) => k.startsWith(WATCH) && on === true)
+          .map(([k]) => Buffer.from(k.slice(WATCH.length), "hex").toString("utf8")),
         shadow: v.shadow === true,
         dailyLimit: num("dailyLimit", 0, 50, cur.dailyLimit),
         quietStart,
